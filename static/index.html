@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QueueMeter | Message queue sandbox</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<main>
+  <header class="mast">
+    <span class="brand"><i></i> QueueMeter</span>
+    <span class="env">LOCAL SANDBOX <span aria-hidden="true">/</span> SQLITE</span>
+  </header>
+  <section class="hero">
+    <p class="eyebrow">OPERATIONS SIMULATOR / 01</p>
+    <h1>Watch the queue recover.</h1>
+    <p>Stress a durable queue, crash a worker mid-job, and see which messages retry or land in the dead-letter queue.</p>
+    <span class="clock" id="clock" aria-label="Simulation time">Setting up clock…</span>
+  </section>
+  <section class="cards" aria-label="Queue metrics">
+    <article><span>READY</span><strong id="ready">0</strong></article>
+    <article><span>BACKOFF</span><strong id="delayed">0</strong></article>
+    <article><span>LEASED</span><strong id="leased">0</strong></article>
+    <article><span>COMPLETED</span><strong id="done">0</strong></article>
+    <article class="danger"><span>DEAD LETTER</span><strong id="dead">0</strong></article>
+  </section>
+  <div class="control-grid">
+    <section class="panel">
+      <div class="section-head"><span>01 / PRODUCER</span><h2>Build a burst</h2></div>
+      <form id="enqueue">
+        <div class="fields">
+          <label>Jobs<input name="count" type="number" value="12" min="1" max="50" required></label>
+          <label>Fail every Nth job<input name="fail_every" type="number" value="3" min="0" max="50" required></label>
+          <label>Failed tries per selected job<input name="fail_for" type="number" value="3" min="0" max="6" required></label>
+          <label>Max attempts<input name="max_attempts" type="number" value="3" min="1" max="6" required></label>
+        </div>
+        <p class="hint">Every Nth job fails its first few attempts. Set N to 0 for no failures.</p>
+        <button class="primary" type="submit">Enqueue burst <span aria-hidden="true">↗</span></button>
+      </form>
+    </section>
+    <section class="panel">
+      <div class="section-head"><span>02 / CONSUMER</span><h2>Operate the worker</h2></div>
+      <p class="hint">Process ready jobs normally or leave one unacknowledged. Its 15-second lease stops other workers from claiming it until it expires.</p>
+      <div class="actions">
+        <button type="button" id="work" class="primary">Process ready jobs <span aria-hidden="true">→</span></button>
+        <button type="button" id="crash">Crash after claim</button>
+        <button type="button" id="advance">Advance clock +20s</button>
+        <button type="button" id="reset" class="text-button">Reset demo</button>
+      </div>
+      <p class="hint" id="oldest">Oldest ready message: none</p>
+    </section>
+  </div>
+  <p class="status" id="status" role="status">Enqueue a burst to start.</p>
+  <div class="data-grid">
+    <section class="panel">
+      <div class="section-head"><span>03 / JOBS</span><h2>Message ledger</h2></div>
+      <div class="table-wrap">
+        <table><thead><tr><th>Job</th><th>State</th><th>Attempts</th><th>Next / last event</th></tr></thead><tbody id="jobs"></tbody></table>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="section-head"><span>04 / TELEMETRY</span><h2>Event stream</h2></div>
+      <ul id="events" class="events"></ul>
+    </section>
+  </div>
+  <footer>One process is enough for the demo. Each worker claim still acquires its own transaction.</footer>
+</main>
+</body>
+</html>
