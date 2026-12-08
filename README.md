@@ -38,4 +38,10 @@ producer → ready → leased ── acknowledgment → complete
 | Operator replay | SQS message move task; this demo keeps an application-level job ID |
 | Queue telemetry | SQS CloudWatch approximate queue metrics; local counts are exact snapshots |
 
-[Setup, operating notes and tests](docs/RUN.md)
+## Hosting model
+
+The same interface runs from the local CLI or as a Vercel FastAPI deployment. The default hosted lab keeps a bounded simulation in the visitor's browser tab. Optional Postgres stores the lab under an isolated anonymous session, with row locking around a bounded request.
+
+Neither hosted mode has a continuous worker. Worker actions simulate a bounded batch on demand. There is no need to set up credentials or a database for the default hosted demonstration.
+
+[Setup, operating notes and tests](docs/RUN.md) · [Vercel deployment notes](docs/DEPLOY.md)

@@ -1,5 +1,6 @@
 """Optional end-to-end demo test: python tests/browser_smoke.py"""
 import os
+import re
 import subprocess
 from pathlib import Path
 import sys
@@ -10,12 +11,20 @@ from playwright.sync_api import expect, sync_playwright
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(__file__).resolve().parents[1]
-    with subprocess.Popen(
-        [sys.executable, str(root / "queue_meter.py"), "--port", "0", "--db", str(Path(tmp) / "smoke.db")],
-        stdout=subprocess.PIPE, text=True,
-    ) as server:
+    hosted = bool(os.environ.get("QUEUEMETER_HOSTED_SMOKE"))
+    if hosted:
+        command = [sys.executable, "-m", "uvicorn", "app:app", "--port", "0"]
+    else:
+        command = [sys.executable, str(root / "queue_meter.py"), "--port", "0", "--db", str(Path(tmp) / "smoke.db")]
+    with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as server:
         try:
-            url = server.stdout.readline().strip().split(" ", 1)[1]
+            for line in server.stdout:
+                found = re.search(r"http://127\.0\.0\.1:[0-9]+", line)
+                if found:
+                    url = found.group()
+                    break
+            else:
+                raise RuntimeError("The demo server did not start.")
             with sync_playwright() as browser_driver:
                 browser = browser_driver.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
                 page = browser.new_page(viewport={"width": 414, "height": 896})
@@ -40,6 +49,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 expect(page.locator("#events")).to_contain_text("attempts exhausted")
                 page.reload()
                 expect(page.locator("#dead")).to_have_text("4")
+                if hosted:
+                    isolated = browser.new_page()
+                    isolated.goto(url)
+                    expect(isolated.get_by_role("button", name="Enqueue burst")).to_be_enabled()
+                    expect(isolated.locator("#dead")).to_have_text("0")
+                    isolated.close()
                 page.get_by_label("Show").select_option("dead")
                 expect(page.get_by_role("button", name="Inspect job 12")).to_be_visible()
                 page.get_by_role("button", name="Inspect job 12").click()

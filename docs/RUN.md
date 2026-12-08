@@ -38,3 +38,21 @@ py -3 tests/browser_smoke.py
 ```
 
 To use an existing Chromium installation, set `CHROMIUM_PATH` to the executable before running the smoke test. Tests use a temporary database and do not alter a demo in progress.
+
+## Hosted entrypoint smoke test
+
+Use a Python environment with the hosted dependencies:
+
+```powershell
+py -3 -m pip install -r requirements-dev.txt
+py -3 -m uvicorn app:app --port 8023
+```
+
+The browser test can point at that Vercel-shaped entrypoint instead of the default CLI:
+
+```powershell
+$env:QUEUEMETER_HOSTED_SMOKE = '1'
+py -3 tests/browser_smoke.py
+```
+
+The hosted API tests run with the regular suite when the hosted dev dependencies are installed. To also exercise session-row locking and persistence, point `QUEUEMETER_TEST_DATABASE_URL` at a **disposable local test Postgres instance**. The integration test creates the demo table if needed and writes synthetic test rows. Do not use a production URL for these tests.

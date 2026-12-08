@@ -1,4 +1,20 @@
 const byId = (id) => document.getElementById(id);
+const runtime = document.documentElement.dataset.runtime || 'local';
+const browserStateKey = 'queuemeter-hosted:v1';
+let hostedState = null;
+let loaded = runtime === 'local';
+let liveTimers = false;
+try {
+  if (runtime === 'browser') hostedState = JSON.parse(sessionStorage.getItem(browserStateKey));
+} catch {
+  // Retain in-memory state when the browser blocks session storage.
+}
+if (runtime !== 'local') {
+  byId('runtime-label').textContent = runtime === 'postgres' ? 'HOSTED LAB / POSTGRES' : 'HOSTED LAB / THIS TAB';
+  byId('runtime-detail').textContent = runtime === 'postgres'
+    ? 'An isolated queue backed by Postgres. The worker runs only when you click; there is no background consumer.'
+    : 'This demo lives in this tab. Reloading keeps the demo when session storage is available; tabs do not share a real queue. Nothing runs in the background.';
+}
 const states = ['ready', 'delayed', 'leased', 'done', 'dead'];
 let busy = false;
 let actionRevision = 0;
@@ -120,7 +136,17 @@ function renderTrace(trace) {
 }
 
 function stateView(data) {
+  loaded = true;
+  if (runtime === 'browser' && data.state) {
+    hostedState = data.state;
+    try {
+      sessionStorage.setItem(browserStateKey, JSON.stringify(hostedState));
+    } catch {
+      // The current page still works without storage permissions.
+    }
+  }
   const metrics = data.metrics;
+  liveTimers = metrics.delayed > 0 || metrics.leased > 0;
   for (const key of [...states, 'retries', 'redrives', 'recovered', 'stale_acks']) {
     byId(key).textContent = metrics[key];
   }
@@ -145,9 +171,14 @@ async function refresh() {
   if (busy) return;
   const revision = actionRevision;
   try {
-    const response = await fetch('/api/state' + viewQuery());
-    if (!response.ok) throw new Error('Could not read queue state.');
+    const options = runtime === 'local' ? {} : {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(runtime === 'browser' ? {state: hostedState} : {})
+    };
+    const response = await fetch('/api/state' + viewQuery(), options);
     const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not read queue state.');
     if (!busy && revision === actionRevision) stateView(data);
   } catch (error) {
     if (!busy && revision === actionRevision) show(error.message, true);
@@ -160,8 +191,9 @@ function show(message, error = false) {
 }
 
 function updateButtons() {
-  document.querySelectorAll('button').forEach((button) => button.disabled = busy);
-  byId('job-filter').disabled = busy;
+  document.querySelectorAll('button').forEach((button) => button.disabled = busy || !loaded);
+  byId('reset').disabled = busy || (!loaded && runtime !== 'browser');
+  byId('job-filter').disabled = busy || !loaded;
   byId('repair').disabled = busy;
   byId('replay').disabled = busy || traceState?.job.state !== 'dead' || traceState?.job.id !== selected;
 }
@@ -175,7 +207,7 @@ async function run(action, body, message) {
     const response = await fetch('/api/' + action + viewQuery(), {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(body)
+      body: JSON.stringify(runtime === 'browser' && action !== 'reset' ? {...body, state: hostedState} : body)
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'The operation failed.');
@@ -212,5 +244,8 @@ byId('crash').onclick = () => run('crash', {}, (data) => data.processed
   ? 'Worker crashed after claim. The job stays leased until the clock passes its deadline.' : 'No ready job to claim.');
 byId('advance').onclick = () => run('advance', {seconds: 20}, 'Clock advanced by 20 seconds.');
 byId('reset').onclick = () => run('reset', {}, 'Reset the local demo queue.');
+updateButtons();
 refresh();
-setInterval(refresh, 1100);
+setInterval(() => {
+  if (runtime === 'local' || (liveTimers && !document.hidden)) refresh();
+}, runtime === 'local' ? 1100 : 4000);

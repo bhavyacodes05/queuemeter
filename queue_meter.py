@@ -244,6 +244,37 @@ class Queue:
             return {"now": now, "metrics": metrics, "jobs": jobs, "events": events, "trace": trace}
 
 
+ACTIONS = {"/api/enqueue", "/api/work", "/api/crash", "/api/advance", "/api/reset", "/api/redrive"}
+
+
+class QueueConflict(Exception):
+    pass
+
+
+def apply_action(queue, path, body):
+    processed = None
+    if path == "/api/enqueue":
+        queue.enqueue(*(body.get(k) for k in ("count", "fail_every", "fail_for", "max_attempts")))
+    elif path == "/api/work":
+        n = body.get("count", 20)
+        if type(n) is not int or not 1 <= n <= 50:
+            raise ValueError("Processing count must be between 1 and 50.")
+        processed = queue.step(n)
+    elif path == "/api/crash":
+        processed = queue.step(1, crash=True)
+    elif path == "/api/advance":
+        seconds = body.get("seconds", 20)
+        if type(seconds) is not int or not 1 <= seconds <= 300:
+            raise ValueError("Clock step must be between 1 and 300 seconds.")
+        queue.advance(seconds)
+    elif path == "/api/redrive":
+        if not queue.redrive(body.get("job_id"), body.get("repair")):
+            raise QueueConflict("Only jobs currently in the dead-letter queue can be replayed.")
+    elif path == "/api/reset":
+        queue.reset()
+    return processed
+
+
 def make_handler(queue):
     class Handler(BaseHTTPRequestHandler):
         def _reply(self, code, content, mime="application/json"):
@@ -282,8 +313,7 @@ def make_handler(queue):
 
         def do_POST(self):
             path = urlsplit(self.path).path
-            allowed = {"/api/enqueue", "/api/work", "/api/crash", "/api/advance", "/api/reset", "/api/redrive"}
-            if path not in allowed:
+            if path not in ACTIONS:
                 self._json(404, {"error": "Route not found."})
                 return
             # This demo mutates local state. Require JSON to disallow cross-origin form posts.
@@ -297,28 +327,10 @@ def make_handler(queue):
                 body = json.loads(self.rfile.read(size))
                 if not isinstance(body, dict):
                     raise ValueError("Expected a JSON object.")
-                processed = None
-                if path == "/api/enqueue":
-                    queue.enqueue(*(body.get(k) for k in ("count", "fail_every", "fail_for", "max_attempts")))
-                elif path == "/api/work":
-                    n = body.get("count", 20)
-                    if type(n) is not int or not 1 <= n <= 50:
-                        raise ValueError("Processing count must be between 1 and 50.")
-                    processed = queue.step(n)
-                elif path == "/api/crash":
-                    processed = queue.step(1, crash=True)
-                elif path == "/api/advance":
-                    seconds = body.get("seconds", 20)
-                    if type(seconds) is not int or not 1 <= seconds <= 300:
-                        raise ValueError("Clock step must be between 1 and 300 seconds.")
-                    queue.advance(seconds)
-                elif path == "/api/redrive":
-                    if not queue.redrive(body.get("job_id"), body.get("repair")):
-                        self._json(409, {"error": "Only jobs currently in the dead-letter queue can be replayed."})
-                        return
-                else:
-                    queue.reset()
+                processed = apply_action(queue, path, body)
                 self._json(200, {**self._view(), "processed": processed})
+            except QueueConflict as exc:
+                self._json(409, {"error": str(exc)})
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
 
