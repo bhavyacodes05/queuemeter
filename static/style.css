@@ -56,3 +56,31 @@ td:first-child,th:first-child { white-space:nowrap; }
 footer { margin-top:1.2rem; }
 @media(max-width:750px) { .data-grid,.control-grid { grid-template-columns:1fr; } }
 @media(max-width:510px) { .cards { grid-template-columns:repeat(3,1fr); } .cards article { padding:.5rem; } .panel { padding:.8rem; } }
+.health { display:grid; grid-template-columns:1.85fr repeat(4,1fr); background:#101c2a; border:1px solid var(--line); border-radius:.55rem; margin:0 0 .8rem; }
+.flow,.counter { padding:.65rem .85rem; min-width:0; }
+.counter { border-left:1px solid var(--line); display:flex; flex-direction:column; justify-content:center; }
+.counter span { color:var(--muted); font-size:.73rem; line-height:1.25; }
+.counter strong { color:var(--mint); font-size:1.38rem; }
+.mix { min-height:10px; overflow:hidden; background:#223147; display:flex; border-radius:99px; margin:.32rem 0 0; }
+.mix > span { height:10px; }
+.ready-segment { background:#65d7c0; }
+.delayed-segment { background:#ffd181; }
+.leased-segment { background:#8cafff; }
+.done-segment { background:#88db9a; }
+.dead-segment { background:#ff8c9b; }
+#mix-caption { margin:.3rem 0 0; line-height:1.4; }
+.ledger-head { display:flex; justify-content:space-between; gap:.65rem; align-items:end; }
+.ledger-head h2 { margin-bottom:0; }
+select { background:#0d1623; border:1px solid var(--line); color:var(--ink); font:inherit; padding:.42rem; border-radius:.3rem; }
+.job-link { color:var(--mint); background:transparent; border:1px solid transparent; padding:.26rem .35rem; }
+.job-link[aria-pressed="true"] { border-color:var(--mint); background:#18362d; }
+.replay { padding:.65rem .8rem; margin:.75rem 0; background:#261b28; border:1px solid #694659; border-radius:.45rem; }
+.replay .checkbox { display:flex; align-items:flex-start; gap:.5rem; margin:0 0 .65rem; }
+.replay input { width:auto; accent-color:var(--mint); }
+.replay p { margin:.6rem 0 0; }
+.trace-events { border-left:2px solid #41526c; padding-left:.8rem; }
+.trace-time { color:var(--muted); display:inline-block; margin-right:.55rem; font-size:.71rem; }
+.stream { margin-top:.8rem; }
+.stream .events { max-height:14rem; }
+@media(max-width:750px) { .health { grid-template-columns:repeat(4,1fr); } .flow { grid-column:1/-1; border-bottom:1px solid var(--line); } .counter:nth-child(2) { border-left:none; } }
+@media(max-width:410px) { .health { grid-template-columns:repeat(2,1fr); } .counter:nth-child(even) { border-left:none; } .counter:nth-child(n+4) { border-top:1px solid var(--line); } }

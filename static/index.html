@@ -25,6 +25,17 @@
     <article><span>COMPLETED</span><strong id="done">0</strong></article>
     <article class="danger"><span>DEAD LETTER</span><strong id="dead">0</strong></article>
   </section>
+  <section class="health" aria-label="Recovery counters">
+    <div class="flow">
+      <span class="eyebrow">QUEUE MIX</span>
+      <div id="mix" class="mix" aria-hidden="true"></div>
+      <p class="hint" id="mix-caption">No messages in the queue.</p>
+    </div>
+    <div class="counter"><span>Scheduled retries</span><strong id="retries">0</strong></div>
+    <div class="counter"><span>Manual replays</span><strong id="redrives">0</strong></div>
+    <div class="counter"><span>Recovered jobs</span><strong id="recovered">0</strong></div>
+    <div class="counter"><span>Stale acknowledgments</span><strong id="stale_acks">0</strong></div>
+  </section>
   <div class="control-grid">
     <section class="panel">
       <div class="section-head"><span>01 / PRODUCER</span><h2>Build a burst</h2></div>
@@ -54,16 +65,30 @@
   <p class="status" id="status" role="status">Enqueue a burst to start.</p>
   <div class="data-grid">
     <section class="panel">
-      <div class="section-head"><span>03 / JOBS</span><h2>Message ledger</h2></div>
+      <div class="ledger-head">
+        <div class="section-head"><span>03 / JOBS</span><h2>Message ledger</h2></div>
+        <label>Show<select id="job-filter"><option value="all">All messages</option><option value="dead">Dead letters only</option></select></label>
+      </div>
+      <p class="hint">Select a job ID to inspect its attempt history and replay it if it’s in the dead-letter queue.</p>
       <div class="table-wrap">
         <table><thead><tr><th>Job</th><th>State</th><th>Attempts</th><th>Next / last event</th></tr></thead><tbody id="jobs"></tbody></table>
       </div>
     </section>
     <section class="panel">
-      <div class="section-head"><span>04 / TELEMETRY</span><h2>Event stream</h2></div>
-      <ul id="events" class="events"></ul>
+      <div class="section-head"><span>04 / INVESTIGATION</span><h2 id="trace-title">Job trace</h2></div>
+      <p id="trace-summary" class="hint">Select a message in the ledger to see exactly how it moved through the queue.</p>
+      <section id="replay-controls" class="replay" aria-label="Dead-letter recovery" hidden>
+        <label class="checkbox"><input type="checkbox" id="repair" checked> Clear the simulated failure before replay</label>
+        <button id="replay" class="primary" type="button">Replay this dead letter</button>
+        <p class="hint">Replay keeps the job ID and old events but starts a fresh attempt budget. Uncheck repair to reproduce the same failure.</p>
+      </section>
+      <ol id="trace-events" class="events trace-events"></ol>
     </section>
   </div>
+  <section class="panel stream">
+    <div class="section-head"><span>05 / TELEMETRY</span><h2>Event stream</h2></div>
+    <ul id="events" class="events"></ul>
+  </section>
   <footer>One process is enough for the demo. Each worker claim still acquires its own transaction.</footer>
 </main>
 </body>

@@ -1,61 +1,41 @@
 # QueueMeter
 
-A tiny queue operations lab. Send a burst, change how many jobs fail, and watch what happens when a worker disappears without acknowledging a job.
+An interactive queue incident simulator. Put a small queue under load, crash a worker before it can acknowledge, and investigate a failing job from its first lease through recovery.
 
-## Run it
+## The incident you'll demo
 
-Requires Python 3.10+, no packages or accounts. In Windows PowerShell:
+One burst starts with twelve jobs. Every third job is configured to fail three times. Crash a worker, then process the remaining jobs. The one it abandoned stays leased until its deadline, while the failing jobs back off and eventually enter the dead-letter queue.
 
-```powershell
-py -3 queue_meter.py
-```
+Open a dead letter in the ledger. Its timeline shows each lease, retry and rejection. Replay it unchanged to see the failure return, or clear the simulated failure before replaying the same job ID. Once the worker succeeds, the **Recovered jobs** counter increments and the trace still shows what happened before the replay.
 
-Open http://127.0.0.1:8023. On macOS/Linux, use `python3 queue_meter.py`. The app binds only to localhost; `--port` and `--db` override the defaults.
-
-### 90-second walkthrough
-
-1. **Enqueue burst** with defaults: 12 jobs; every third job fails three times.
-2. **Crash after claim**, then **Process ready jobs**. The first job remains leased, while the others either finish or wait for backoff.
-3. **Advance clock +20s**, then process. The abandoned job is visible again and completes. Advance and process once more: the four stuck jobs exhaust their attempts and move to **Dead Letter**.
-4. Reload the page or restart the server: the ledger persists in SQLite.
-
-Change **Failed tries per selected job** to 1 on a fresh run to show recovery instead of the dead-letter path. **Reset demo** clears only this simulator's local queue and event history.
-
-## How it works
+## How the pieces fit
 
 ```text
-producer → ready → leased ── acknowledgment → completed
-                     │
+browser dashboard → local HTTP server → SQLite job ledger + event log
+
+producer → ready → leased ── acknowledgment → complete
                      ├── failure → delayed retry → ready
                      ├── lease expiry → ready
-                     └── exhausted attempts → dead letter
+                     └── exhausted budget → dead letter → operator replay → ready
 ```
 
-- Claim and state changes use SQLite write transactions. Concurrent claims can't get the same live lease. A new lease token fences off a worker that returns after its deadline.
-- Failures are deterministic, not random. Retries wait 2, 4, 8… seconds as attempts rise. The clock button adds an offset to simulation time, so the demo doesn't require waiting.
-- A job can run more than once after a crash. In a real integration, make downstream effects idempotent; a queue cannot make unrelated writes exactly once.
+- **Producer:** Controls burst size, failure frequency and attempt budget. The failures are deterministic, so the same incident is repeatable.
+- **Worker:** Claims a job in a SQLite write transaction and issues a unique lease token. A stale acknowledgment cannot complete a newer lease.
+- **Operator:** Inspects a single job or filters the ledger to dead letters. Replay changes only a quarantined job, keeps its event history, and starts a fresh retry budget.
+- **Telemetry:** Queue mix shows current state; counters distinguish retry events, manual replays, actually recovered jobs and ignored stale acknowledgments.
 
-| Here | Closest AWS concept |
+## Design tradeoffs
+
+- SQLite makes this durable and easy to inspect on a laptop. Its single-writer coordination is enough for the demo, but the snapshot, claim and recovery paths would need a different design at distributed scale.
+- Delivery is **at least once**. Fencing protects acknowledgment, not effects performed elsewhere. Workers doing real work would need idempotency keys or a transactional outbox.
+- Dead letters are intentionally not replayed automatically. Replaying before the cause is fixed can recreate a backlog. Real operators would also need scoped permission, batch limits and alerts.
+- The simulator is local and synthetic. It is not an AWS deployment, a performance benchmark or a faithful reproduction of SQS internals.
+
+| Concept | AWS analogue |
 | --- | --- |
-| Claim with a 15-second lease | SQS receive with a visibility timeout |
-| Acknowledge with current lease token | SQS DeleteMessage with current receipt handle |
-| Retry delay and exhausted jobs | Application backoff using visibility changes, and SQS redrive policy / DLQ |
-| Ready, delayed and leased counts | Approximate SQS CloudWatch counts; this demo’s SQLite counts are exact snapshots |
+| Lease and stale-token fencing | SQS visibility timeout and the current receipt handle |
+| Dead-letter quarantine | SQS redrive policy and a DLQ |
+| Operator replay | SQS message move task; this demo keeps an application-level job ID |
+| Queue telemetry | SQS CloudWatch approximate queue metrics; local counts are exact snapshots |
 
-This is a teaching simulator, not an AWS deployment. It doesn't reproduce SQS replica behavior, ordering, IAM, throughput, deduplication or billing. Worker actions are manually driven so the transitions are visible.
-
-## Tests
-
-```powershell
-py -3 -m unittest discover -s tests -v
-```
-
-Optional real-browser test:
-
-```powershell
-py -3 -m pip install playwright
-py -3 -m playwright install chromium
-py -3 tests/browser_smoke.py
-```
-
-The backend suite covers concurrent claims, stale acknowledgment, delayed retry, dead-letter transitions, recovery, restart state, and the live HTTP entry point.
+[Setup, operating notes and tests](docs/RUN.md)

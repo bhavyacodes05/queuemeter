@@ -67,6 +67,45 @@ class QueueTests(unittest.TestCase):
         restarted.advance(15)
         self.assertEqual(restarted.snapshot()["metrics"]["dead"], 1)
 
+    def test_repair_and_redrive_keeps_job_identity_and_audit(self):
+        self.queue.enqueue(1, 1, 1, 1)
+        self.queue.step(1)
+        dead, = self.queue.snapshot(filter_by="dead")["jobs"]
+        self.assertTrue(self.queue.redrive(dead["id"], True))
+        self.assertFalse(self.queue.redrive(dead["id"], True))
+        self.assertEqual(self.queue.snapshot(filter_by="dead")["jobs"], [])
+        self.queue.step(1)
+        snapshot = self.queue.snapshot(inspect=dead["id"])
+        self.assertEqual(snapshot["metrics"]["recovered"], 1)
+        self.assertEqual(snapshot["metrics"]["redrives"], 1)
+        self.assertEqual(snapshot["trace"]["claims"], 2)
+        self.assertEqual(snapshot["trace"]["job"]["attempts"], 1)
+        self.assertEqual([e["event"] for e in snapshot["trace"]["history"]],
+                         ["queued", "claim", "dead", "redrive", "claim", "done"])
+
+    def test_unchanged_redrive_can_fail_again(self):
+        self.queue.enqueue(1, 1, 1, 1)
+        self.queue.step(1)
+        job, = self.queue.snapshot(filter_by="dead")["jobs"]
+        self.assertTrue(self.queue.redrive(job["id"], False))
+        self.queue.step(1)
+        snapshot = self.queue.snapshot(inspect=job["id"])
+        self.assertEqual(snapshot["trace"]["job"]["state"], "dead")
+        self.assertEqual(snapshot["metrics"]["recovered"], 0)
+
+    def test_only_one_concurrent_redrive_and_old_ack_is_fenced(self):
+        self.queue.enqueue(1, 0, 0, 1)
+        job, stale_token, _ = self.queue.claim()
+        self.queue.advance(15)
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            outcomes = list(workers.map(lambda _: self.queue.redrive(job, True), range(8)))
+        self.assertEqual(sum(outcomes), 1)
+        current_job, active_token, _ = self.queue.claim()
+        self.assertEqual(current_job, job)
+        self.assertFalse(self.queue.finish(job, stale_token, fail=False))
+        self.assertTrue(self.queue.finish(job, active_token, fail=False))
+        self.assertEqual(self.queue.snapshot()["metrics"]["stale_acks"], 1)
+
     def test_boolean_rejected_as_integer(self):
         with self.assertRaises(ValueError):
             self.queue.enqueue(True, 0, 0, 3)
@@ -100,6 +139,17 @@ class HTTPEntryPointTests(unittest.TestCase):
                 with self.assertRaises(HTTPError) as error:
                     post("/api/reset", {}, "text/plain")
                 self.assertEqual(error.exception.code, 415)
+
+                post("/api/enqueue", {"count": 1, "fail_every": 1, "fail_for": 1, "max_attempts": 1})
+                result = post("/api/work?filter=dead", {"count": 1})
+                dead, = result["jobs"]
+                job = dead["id"]
+                result = post(f"/api/redrive?inspect={job}&filter=dead", {"job_id": job, "repair": True})
+                self.assertEqual(result["trace"]["redrives"], 1)
+                self.assertEqual(result["jobs"], [])
+                with self.assertRaises(HTTPError) as duplicate:
+                    post("/api/redrive", {"job_id": job, "repair": True})
+                self.assertEqual(duplicate.exception.code, 409)
             finally:
                 process.terminate()
                 try:

@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sqlite3
 from time import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 VISIBILITY = 15
@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS events (
   detail TEXT NOT NULL,
   at REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS job_event_history ON events(job_id, seq);
 """
 
 
@@ -81,11 +82,13 @@ class Queue:
             raise ValueError("Count 1–50; fail every 0–50; fail attempts 0–6; max attempts 1–6.")
         with self._write() as db:
             now = self._now(db)
-            db.executemany(
-                "INSERT INTO jobs(state, created, available, max_attempts, fail_for) VALUES ('queued',?,?,?,?)",
-                [(now, now, max_attempts, fail_for if fail_every and i % fail_every == 0 else 0)
-                 for i in range(1, count + 1)],
-            )
+            for i in range(1, count + 1):
+                failures = fail_for if fail_every and i % fail_every == 0 else 0
+                job_id = db.execute(
+                    "INSERT INTO jobs(state, created, available, max_attempts, fail_for) VALUES ('queued',?,?,?,?)",
+                    (now, now, max_attempts, failures),
+                ).lastrowid
+                self._event(db, now, job_id, "queued", f"Enqueued with {failures} simulated failures.")
             self._event(db, now, None, "burst", f"Queued {count} jobs.")
 
     def _expire(self, db, now):
@@ -126,6 +129,9 @@ class Queue:
                 "SELECT * FROM jobs WHERE id=? AND state='running' AND lease_token=?", (job_id, token)
             ).fetchone()
             if not job:
+                exists = db.execute("SELECT id FROM jobs WHERE id=?", (job_id,)).fetchone()
+                if exists:
+                    self._event(db, now, job_id, "stale", "Acknowledgment ignored: the worker no longer owns the lease.")
                 return False
             if not fail:
                 state, delay, event, detail = "done", 0, "done", "Worker acknowledged success."
@@ -139,6 +145,26 @@ class Queue:
                 (state, now + delay, detail, job_id),
             )
             self._event(db, now, job_id, event, detail)
+            return True
+
+    def redrive(self, job_id, repair):
+        """Reopen only a quarantined job; keep its identity and audit trail."""
+        if type(job_id) is not int or not 1 <= job_id <= 999_999_999_999_999_999 or type(repair) is not bool:
+            raise ValueError("Provide a valid job ID and a boolean repair choice.")
+        with self._write() as db:
+            now = self._now(db)
+            self._expire(db, now)
+            note = "Synthetic failure cleared; redriven." if repair else "Redriven without changing failure behavior."
+            changed = db.execute(
+                """UPDATE jobs SET state='queued', available=?, attempts=0,
+                   fail_for=CASE WHEN ? THEN 0 ELSE fail_for END,
+                   lease_until=NULL, lease_token=NULL, note=?
+                   WHERE id=? AND state='dead'""",
+                (now, repair, note, job_id),
+            ).rowcount
+            if not changed:
+                return False
+            self._event(db, now, job_id, "redrive", note)
             return True
 
     def step(self, count, crash=False):
@@ -166,7 +192,7 @@ class Queue:
             db.execute("DELETE FROM jobs")
             db.execute("UPDATE settings SET value=0 WHERE name='clock_offset'")
 
-    def snapshot(self):
+    def snapshot(self, *, inspect=None, filter_by='all'):
         with self._write() as db:
             now = self._now(db)
             self._expire(db, now)
@@ -181,14 +207,41 @@ class Queue:
                     AS oldest_ready_s
                 FROM jobs
             """, {"now": now}).fetchone())
+            metrics.update(dict(db.execute("""
+                SELECT count(CASE WHEN event='retry' THEN 1 END) AS retries,
+                       count(CASE WHEN event='redrive' THEN 1 END) AS redrives,
+                       count(CASE WHEN event='stale' THEN 1 END) AS stale_acks
+                FROM events
+            """).fetchone()))
+            metrics["recovered"] = db.execute("""
+                SELECT count(*) FROM jobs WHERE state='done'
+                AND EXISTS (SELECT 1 FROM events WHERE job_id=jobs.id AND event='redrive')
+            """).fetchone()[0]
             jobs = [dict(row) for row in db.execute("""
                 SELECT id, state, attempts, max_attempts, fail_for, note, created,
                        available, lease_until FROM jobs
+                WHERE ?='all' OR state='dead'
                 ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'dead' THEN 2 ELSE 3 END,
                          id DESC LIMIT 40
-            """)]
+            """, (filter_by,))]
             events = [dict(row) for row in db.execute("SELECT * FROM events ORDER BY seq DESC LIMIT 16")]
-            return {"now": now, "metrics": metrics, "jobs": jobs, "events": events}
+            trace = None
+            if inspect is not None:
+                row = db.execute(
+                    "SELECT id, state, attempts, max_attempts, note FROM jobs WHERE id=?", (inspect,)
+                ).fetchone()
+                if row:
+                    # The last forty remain sorted oldest-first for a readable trace.
+                    history = [dict(event) for event in db.execute("""
+                        SELECT * FROM (SELECT * FROM events WHERE job_id=? ORDER BY seq DESC LIMIT 40)
+                        ORDER BY seq
+                    """, (inspect,))]
+                    claims, redrives = db.execute("""
+                        SELECT count(CASE WHEN event='claim' THEN 1 END),
+                               count(CASE WHEN event='redrive' THEN 1 END) FROM events WHERE job_id=?
+                    """, (inspect,)).fetchone()
+                    trace = {"job": dict(row), "history": history, "claims": claims, "redrives": redrives}
+            return {"now": now, "metrics": metrics, "jobs": jobs, "events": events, "trace": trace}
 
 
 def make_handler(queue):
@@ -205,6 +258,13 @@ def make_handler(queue):
         def _json(self, code, payload):
             self._reply(code, json.dumps(payload).encode())
 
+        def _view(self):
+            query = parse_qs(urlsplit(self.path).query)
+            inspect = query.get("inspect", [""])[0]
+            iid = int(inspect) if inspect.isascii() and inspect.isdecimal() and len(inspect) <= 18 else None
+            filter_by = "dead" if query.get("filter") == ["dead"] else "all"
+            return queue.snapshot(inspect=iid, filter_by=filter_by)
+
         def do_GET(self):
             path = urlsplit(self.path).path
             assets = {
@@ -213,7 +273,7 @@ def make_handler(queue):
                 "/style.css": ("style.css", "text/css"),
             }
             if path == "/api/state":
-                self._json(200, queue.snapshot())
+                self._json(200, self._view())
             elif path in assets:
                 name, mime = assets[path]
                 self._reply(200, (STATIC / name).read_bytes(), f"{mime}; charset=utf-8")
@@ -222,7 +282,7 @@ def make_handler(queue):
 
         def do_POST(self):
             path = urlsplit(self.path).path
-            allowed = {"/api/enqueue", "/api/work", "/api/crash", "/api/advance", "/api/reset"}
+            allowed = {"/api/enqueue", "/api/work", "/api/crash", "/api/advance", "/api/reset", "/api/redrive"}
             if path not in allowed:
                 self._json(404, {"error": "Route not found."})
                 return
@@ -252,9 +312,13 @@ def make_handler(queue):
                     if type(seconds) is not int or not 1 <= seconds <= 300:
                         raise ValueError("Clock step must be between 1 and 300 seconds.")
                     queue.advance(seconds)
+                elif path == "/api/redrive":
+                    if not queue.redrive(body.get("job_id"), body.get("repair")):
+                        self._json(409, {"error": "Only jobs currently in the dead-letter queue can be replayed."})
+                        return
                 else:
                     queue.reset()
-                self._json(200, {**queue.snapshot(), "processed": processed})
+                self._json(200, {**self._view(), "processed": processed})
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
 
